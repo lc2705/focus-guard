@@ -14,7 +14,7 @@ permissions:
 jobs:
   build-universal:
     name: Build Universal macOS App (Apple Silicon + Intel)
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
