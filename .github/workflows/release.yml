@@ -1,0 +1,77 @@
+name: Build & Release macOS App
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-universal:
+    name: Build Universal macOS App (Apple Silicon + Intel)
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run core self-tests
+        run: swift run FocusGuardSelfTest
+
+      - name: Build Universal FocusGuard.app
+        env:
+          UNIVERSAL: "1"
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            export APP_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            export APP_VERSION="0.0.${GITHUB_RUN_NUMBER}"
+          fi
+          chmod +x scripts/build_app.sh
+          ./scripts/build_app.sh
+          file dist/FocusGuard.app/Contents/MacOS/FocusGuard
+          codesign --verify --deep --strict dist/FocusGuard.app
+
+      - name: Package FocusGuard-macOS-universal.zip
+        run: |
+          ditto -c -k --keepParent dist/FocusGuard.app dist/FocusGuard-macOS-universal.zip
+          shasum -a 256 dist/FocusGuard-macOS-universal.zip > dist/FocusGuard-macOS-universal.zip.sha256
+          ls -lh dist/FocusGuard-macOS-universal.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FocusGuard-macOS-universal
+          path: |
+            dist/FocusGuard-macOS-universal.zip
+            dist/FocusGuard-macOS-universal.zip.sha256
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cat > dist/release-notes.md <<'RELEASE_NOTES'
+          ## FocusGuard macOS Universal 安装方式（兼容 Apple Silicon 与 Intel）
+
+          1. 下载下方 `FocusGuard-macOS-universal.zip` 并解压；
+          2. 将 `FocusGuard.app` 拖入 `/Applications`（应用程序）目录；
+          3. 首次打开前在终端执行一次解除隔离属性（自签名应用必需）：
+             ```bash
+             xattr -cr /Applications/FocusGuard.app
+             open /Applications/FocusGuard.app
+             ```
+          4. 在 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 `FocusGuard`。
+          RELEASE_NOTES
+          gh release create "$TAG" \
+            dist/FocusGuard-macOS-universal.zip \
+            dist/FocusGuard-macOS-universal.zip.sha256 \
+            --title "FocusGuard $TAG" \
+            --notes-file dist/release-notes.md

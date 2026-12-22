@@ -4,29 +4,43 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="FocusGuard"
 BUNDLE_ID="com.focusguard.app"
+APP_VERSION="${APP_VERSION:-1.0.0}"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "==> Building $APP_NAME (release)..."
 cd "$ROOT_DIR"
-# shellcheck disable=SC2086
-swift build -c release ${SWIFT_BUILD_FLAGS:-}
-
-# shellcheck disable=SC2086
-BIN_DIR="$(swift build -c release ${SWIFT_BUILD_FLAGS:-} --show-bin-path)"
-BIN_PATH="$BIN_DIR/$APP_NAME"
-if [[ ! -f "$BIN_PATH" ]]; then
-  echo "Error: Binary not found at $BIN_PATH" >&2
-  exit 1
-fi
 
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
-cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
+
+if [[ "${UNIVERSAL:-0}" == "1" ]]; then
+  echo "==> Building $APP_NAME (release, universal arm64 + x86_64)..."
+  # shellcheck disable=SC2086
+  swift build -c release --arch arm64 --product "$APP_NAME" ${SWIFT_BUILD_FLAGS:-}
+  # shellcheck disable=SC2086
+  swift build -c release --arch x86_64 --product "$APP_NAME" ${SWIFT_BUILD_FLAGS:-}
+  # shellcheck disable=SC2086
+  ARM_BIN="$(swift build -c release --arch arm64 ${SWIFT_BUILD_FLAGS:-} --show-bin-path)/$APP_NAME"
+  # shellcheck disable=SC2086
+  X86_BIN="$(swift build -c release --arch x86_64 ${SWIFT_BUILD_FLAGS:-} --show-bin-path)/$APP_NAME"
+  lipo -create "$ARM_BIN" "$X86_BIN" -output "$MACOS_DIR/$APP_NAME"
+else
+  echo "==> Building $APP_NAME (release)..."
+  # shellcheck disable=SC2086
+  swift build -c release --product "$APP_NAME" ${SWIFT_BUILD_FLAGS:-}
+  # shellcheck disable=SC2086
+  BIN_DIR="$(swift build -c release ${SWIFT_BUILD_FLAGS:-} --show-bin-path)"
+  BIN_PATH="$BIN_DIR/$APP_NAME"
+  if [[ ! -f "$BIN_PATH" ]]; then
+    echo "Error: Binary not found at $BIN_PATH" >&2
+    exit 1
+  fi
+  cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
+fi
 chmod +x "$MACOS_DIR/$APP_NAME"
 
 # Generate a crisp Retina AppIcon.icns directly using CoreGraphics + Apple ICNS PNG chunks
@@ -143,7 +157,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>

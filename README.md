@@ -36,9 +36,12 @@ cd ~/work/focus-guard
 # 运行核心逻辑单元测试
 swift run FocusGuardSelfTest
 
-# 编译并打包为原生 macOS .app 应用
+# 编译并打包为原生 macOS .app 应用（本机架构）
 chmod +x scripts/build_app.sh
 ./scripts/build_app.sh
+
+# 编译 Apple Silicon + Intel 双架构 Universal 通用包
+UNIVERSAL=1 ./scripts/build_app.sh
 
 # 启动应用
 open dist/FocusGuard.app
@@ -46,6 +49,11 @@ open dist/FocusGuard.app
 # （可选）安装到应用程序目录
 cp -R dist/FocusGuard.app /Applications/
 ```
+
+## GitHub Actions 自动打包与发布
+
+- 每次推送到 `main` 分支都会自动运行自测，并在 Actions 产物中生成 `FocusGuard-macOS-universal.zip`（同时兼容 M 系列与 Intel Mac）。
+- 推送 `v*` 标签（例如 `git tag v1.0.0 && git push origin v1.0.0`）会自动创建 GitHub Release 并上传通用安装包。
 
 ## 首次使用权限说明
 
