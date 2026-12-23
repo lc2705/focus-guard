@@ -13,6 +13,7 @@ public struct LastFocusedApp: Equatable {
 public final class SupervisionEngine {
     public private(set) var continuousDistractedSeconds: TimeInterval = 0
     public private(set) var lastFocusedApp: LastFocusedApp?
+    public private(set) var recentFocusedApps: [LastFocusedApp] = []
 
     private var lastTickTime: Date?
     private var lastGentleAlertTime: Date?
@@ -34,6 +35,11 @@ public final class SupervisionEngine {
     public func resetDistractionStreak() {
         continuousDistractedSeconds = 0
         shieldShownForCurrentStreak = false
+    }
+
+    public func clearLastFocusedApp() {
+        lastFocusedApp = nil
+        recentFocusedApps.removeAll()
     }
 
     public func isSnoozed(now: Date = Date()) -> Bool {
@@ -72,11 +78,17 @@ public final class SupervisionEngine {
         }
         lastTickTime = now
 
-        // Track last focused app (excluding FocusGuard itself)
+        // Track recent focused apps (excluding FocusGuard itself)
         if classification.category == .focused,
            !snapshot.bundleId.isEmpty,
            snapshot.appName != "FocusGuard" {
-            lastFocusedApp = LastFocusedApp(bundleId: snapshot.bundleId, appName: snapshot.appName)
+            let entry = LastFocusedApp(bundleId: snapshot.bundleId, appName: snapshot.appName)
+            lastFocusedApp = entry
+            recentFocusedApps.removeAll { $0.bundleId == entry.bundleId }
+            recentFocusedApps.insert(entry, at: 0)
+            if recentFocusedApps.count > 5 {
+                recentFocusedApps = Array(recentFocusedApps.prefix(5))
+            }
         }
 
         // Track context switches (ADHD rapid switching)
@@ -124,6 +136,11 @@ public final class SupervisionEngine {
         // Distraction duration tracking
         switch classification.category {
         case .distracted:
+            // If user hasn't touched keyboard/mouse for >= 45s on a non-video app/site,
+            // they likely stepped away from the desk — don't escalate to a stale shield.
+            if snapshot.idleSeconds >= 45 && !Self.isPassiveVideoContext(snapshot) {
+                return alerts
+            }
             continuousDistractedSeconds += dt
         case .focused, .idle:
             continuousDistractedSeconds = 0
@@ -185,5 +202,24 @@ public final class SupervisionEngine {
         }
 
         return alerts
+    }
+
+    private static let passiveVideoDomains: [String] = [
+        "bilibili.com", "youtube.com", "youtu.be", "douyin.com", "tiktok.com",
+        "netflix.com", "twitch.tv", "huya.com", "douyu.com", "iqiyi.com", "youku.com", "v.qq.com"
+    ]
+
+    private static let passiveVideoApps: [String] = [
+        "bilibili", "tv", "iina", "vlc", "quicktime"
+    ]
+
+    public static func isPassiveVideoContext(_ snapshot: ActivitySnapshot) -> Bool {
+        if let dom = snapshot.domain?.lowercased(), !dom.isEmpty {
+            if passiveVideoDomains.contains(where: { dom == $0 || dom.hasSuffix("." + $0) }) {
+                return true
+            }
+        }
+        let appLower = snapshot.appName.lowercased()
+        return passiveVideoApps.contains(where: { appLower.contains($0) })
     }
 }

@@ -50,7 +50,8 @@ final class SystemMonitor {
                 windowTitle: "",
                 url: nil,
                 domain: nil,
-                isIdle: true
+                isIdle: true,
+                idleSeconds: idleSeconds
             )
         }
 
@@ -84,7 +85,8 @@ final class SystemMonitor {
             windowTitle: windowTitle,
             url: urlString,
             domain: domain,
-            isIdle: false
+            isIdle: false,
+            idleSeconds: idleSeconds
         )
     }
 

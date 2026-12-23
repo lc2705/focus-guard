@@ -92,7 +92,68 @@ final class AppController: ObservableObject {
     }
 
     var lastFocusedAppName: String? {
-        supervisionEngine.lastFocusedApp?.appName
+        resolveReturnWorkApp()?.appName
+    }
+
+    private func resolveReturnWorkApp() -> (appName: String, runningApp: NSRunningApplication)? {
+        let runningApps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && !$0.isTerminated
+        }
+        let distractingBundleId = currentSnapshot.bundleId
+
+        func isAllowedByActiveProfile(appName: String, bundleId: String) -> Bool {
+            guard let profile = activeProfile else { return true }
+            let appLower = appName.lowercased()
+            let bundleLower = bundleId.lowercased()
+
+            let isBlocked = profile.blockedApps.contains { raw in
+                let p = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return !p.isEmpty && (appLower.contains(p) || bundleLower.contains(p))
+            }
+            if isBlocked { return false }
+
+            if profile.policy == .strictAllowlist {
+                return profile.allowedApps.contains { raw in
+                    let p = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return !p.isEmpty && (appLower.contains(p) || bundleLower.contains(p))
+                }
+            }
+            return true
+        }
+
+        // 1. Prefer the most recent focused app that is running, NOT the current distracting app, and allowed by active profile
+        for candidate in supervisionEngine.recentFocusedApps {
+            if !distractingBundleId.isEmpty && candidate.bundleId == distractingBundleId {
+                continue
+            }
+            if candidate.appName == "FocusGuard" { continue }
+            guard isAllowedByActiveProfile(appName: candidate.appName, bundleId: candidate.bundleId) else {
+                continue
+            }
+            if let running = runningApps.first(where: { $0.bundleIdentifier == candidate.bundleId }) {
+                return (running.localizedName ?? candidate.appName, running)
+            }
+        }
+
+        // 2. Fallback: pick any running app explicitly allowed by the active profile (excluding current distracting app)
+        if let profile = activeProfile {
+            for pattern in profile.allowedApps {
+                let p = pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !p.isEmpty else { continue }
+                if let match = runningApps.first(where: { app in
+                    let name = app.localizedName ?? ""
+                    let bid = app.bundleIdentifier ?? ""
+                    guard name != "FocusGuard", !name.isEmpty else { return false }
+                    if !distractingBundleId.isEmpty && bid == distractingBundleId { return false }
+                    let matchesPattern = name.lowercased().contains(p) || bid.lowercased().contains(p)
+                    return matchesPattern && isAllowedByActiveProfile(appName: name, bundleId: bid)
+                }) {
+                    return (match.localizedName ?? pattern, match)
+                }
+            }
+        }
+
+        return nil
     }
 
     var sessionTimerDisplay: String {
@@ -145,8 +206,31 @@ final class AppController: ObservableObject {
 
         self.isAccessibilityGranted = PermissionHelper.isAccessibilityTrusted
         requestNotificationPermissionIfBundled()
+        setupSystemLifecycleObservers()
         refreshDashboardData()
         startMonitoringLoop()
+    }
+
+    private func setupSystemLifecycleObservers() {
+        let dismissAction: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.shieldController.dismiss()
+                self.toastController.dismiss()
+                self.supervisionEngine.resetDistractionStreak()
+                self.continuousDistractedSeconds = 0
+            }
+        }
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: dismissAction)
+        wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: dismissAction)
+        wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: dismissAction)
+        wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main, using: dismissAction)
+
+        let distCenter = DistributedNotificationCenter.default()
+        distCenter.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main, using: dismissAction)
+        distCenter.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: dismissAction)
     }
 
     func openDashboard() {
@@ -200,6 +284,12 @@ final class AppController: ObservableObject {
 
         let snapshot = await monitor.captureSnapshot(idleThresholdSeconds: supervisionConfig.idleThresholdSeconds)
         currentSnapshot = snapshot
+
+        // Auto-dismiss any open shield/toast when the user goes idle (away from computer)
+        if snapshot.isIdle {
+            shieldController.dismiss()
+            toastController.dismiss()
+        }
 
         // Classify via active FocusProfile + local rules first (instant)
         let ruleResult = ruleEngine.classify(snapshot, activeProfile: activeProfile, now: now)
@@ -673,10 +763,15 @@ final class AppController: ObservableObject {
         refreshTasks()
     }
 
-    func addSubtask(taskId: Int64, title: String) {
+    func addSubtask(taskId: Int64, title: String, profileId: UUID? = nil) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        db.addSubtask(taskId: taskId, title: trimmed)
+        db.addSubtask(taskId: taskId, title: trimmed, profileId: profileId)
+        refreshTasks()
+    }
+
+    func setSubtaskProfile(id: Int64, profileId: UUID?) {
+        db.setSubtaskProfile(id: id, profileId: profileId)
         refreshTasks()
     }
 
@@ -690,16 +785,23 @@ final class AppController: ObservableObject {
         refreshTasks()
     }
 
-    func startFocusForTask(_ task: PlanTask, subtask: TaskSubtask? = nil, plannedMinutes: Int? = 25) {
-        if let pid = task.profileId, focusProfiles.contains(where: { $0.id == pid }) {
+    func startFocusForTask(
+        _ task: PlanTask,
+        subtask: TaskSubtask? = nil,
+        plannedMinutes: Int? = 25,
+        autoPickNextSubtask: Bool = true
+    ) {
+        let resolvedSubtask = subtask ?? (autoPickNextSubtask ? task.nextPendingSubtask : nil)
+        let targetProfileId = task.effectiveProfileId(for: resolvedSubtask)
+        if let pid = targetProfileId, focusProfiles.contains(where: { $0.id == pid }) {
             selectActiveProfile(id: pid)
         }
         if task.status == .todo {
             db.setTaskStatus(id: task.id, status: .inProgress)
         }
         let goalText: String
-        if let subtask {
-            goalText = "\(task.title) · \(subtask.title)"
+        if let resolvedSubtask {
+            goalText = "\(task.title) · \(resolvedSubtask.title)"
         } else {
             goalText = task.title
         }
@@ -711,9 +813,8 @@ final class AppController: ObservableObject {
         toastController.dismiss()
         supervisionEngine.resetDistractionStreak()
 
-        if let lastWork = supervisionEngine.lastFocusedApp,
-           let running = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == lastWork.bundleId }) {
-            running.activate(options: [.activateAllWindows])
+        if let target = resolveReturnWorkApp() {
+            target.runningApp.activate(options: [.activateAllWindows])
         } else {
             NSApp.hide(nil)
         }
@@ -802,6 +903,7 @@ final class AppController: ObservableObject {
     func selectActiveProfile(id: UUID?) {
         activeProfileId = id
         supervisionEngine.resetDistractionStreak()
+        supervisionEngine.clearLastFocusedApp()
         lastLLMContextKey = nil
         if let id {
             Self.saveJSON(id.uuidString, to: configDir.appendingPathComponent("active_profile.json"))

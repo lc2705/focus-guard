@@ -2,7 +2,17 @@ import FocusGuardCore
 import SwiftUI
 
 private enum TaskListFilter: String, CaseIterable, Identifiable {
-    case active = "进行中"
+    case active = "待办"
+    case completed = "已完成"
+    case all = "全部"
+
+    var id: String { rawValue }
+}
+
+private enum LongTermTaskFilter: String, CaseIterable, Identifiable {
+    case open = "未完成"
+    case todo = "待办"
+    case inProgress = "进行中"
     case completed = "已完成"
     case all = "全部"
 
@@ -17,7 +27,8 @@ struct TasksTabView: View {
     @State private var quickProfileId: UUID? = nil
     @State private var quickFilter: TaskListFilter = .active
 
-    @State private var longTermFilter: TaskListFilter = .active
+    @State private var longTermFilter: LongTermTaskFilter = .open
+    @State private var showAllLongTermResults = false
     @State private var showCreateLongTermSheet = false
     @State private var showCreateHabitSheet = false
     @State private var editingTask: PlanTask?
@@ -36,21 +47,31 @@ struct TasksTabView: View {
     private var filteredLongTermTasks: [PlanTask] {
         controller.longTermTasks.filter { task in
             switch longTermFilter {
-            case .active: return !task.isCompleted
+            case .open: return !task.isCompleted
+            case .todo: return task.status == .todo
+            case .inProgress: return task.status == .inProgress
             case .completed: return task.isCompleted
             case .all: return true
             }
         }
     }
 
+    private var displayedLongTermTasks: [PlanTask] {
+        let shouldCap = (longTermFilter == .completed || longTermFilter == .all) && !showAllLongTermResults
+        if shouldCap && filteredLongTermTasks.count > 20 {
+            return Array(filteredLongTermTasks.prefix(20))
+        }
+        return filteredLongTermTasks
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 22) {
                 headerBar
                 if controller.activeSession != nil {
                     UnifiedFocusLauncherBar(controller: controller)
                 }
-                dailyHabitsSection
+                quickTasksCompactSection
                 twoColumnWorkspace
             }
             .padding(28)
@@ -127,38 +148,144 @@ struct TasksTabView: View {
         }
     }
 
-    // MARK: - Daily Habits Section
+    // MARK: - Top Compact Strip: Quick Tasks
 
-    private var dailyHabitsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var quickTasksCompactSection: some View {
+        FGCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("顺手任务")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .fixedSize()
+
+                    TextField("随手记下一件小事，回车添加…", text: $quickTitle)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .font(.system(size: 12.5))
+                        .onSubmit { submitQuickTask() }
+
+                    Picker("", selection: $quickPriority) {
+                        ForEach(TaskPriority.allCases) { p in
+                            Text("优先·\(p.displayName)").tag(p)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 78)
+
+                    Picker("", selection: $quickProfileId) {
+                        Text("不绑场景").tag(UUID?.none)
+                        ForEach(controller.focusProfiles) { p in
+                            Text(p.name).tag(UUID?.some(p.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 118)
+
+                    Button {
+                        submitQuickTask()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Divider().frame(height: 16).opacity(0.5)
+
+                    Picker("", selection: $quickFilter) {
+                        ForEach(TaskListFilter.allCases) { f in
+                            Text(f.rawValue).tag(f)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 148)
+                }
+
+                if filteredQuickTasks.isEmpty {
+                    Text(quickFilter == .active ? "暂无待办顺手任务" : "暂无记录")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 2)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 10)], spacing: 6) {
+                        ForEach(filteredQuickTasks) { task in
+                            QuickTaskRow(
+                                task: task,
+                                boundProfile: controller.profile(for: task.profileId),
+                                allProfiles: controller.focusProfiles,
+                                isFocusingNow: controller.activeSession?.taskId == task.id,
+                                onToggleComplete: { controller.toggleTaskCompleted(task) },
+                                onStartFocus: { mins in controller.startFocusForTask(task, plannedMinutes: mins) },
+                                onBindProfile: { pid in controller.setTaskProfile(id: task.id, profileId: pid) },
+                                onPromote: { controller.promoteQuickTaskToLongTerm(task) },
+                                onEdit: { editingTask = task },
+                                onDelete: { controller.deleteTask(id: task.id) }
+                            )
+                            .padding(.horizontal, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(FGTheme.subtleFill)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Two-Column Daily Habits & Long-Term Workspace
+
+    private var twoColumnWorkspace: some View {
+        HStack(alignment: .top, spacing: 20) {
+            dailyHabitsColumn
+                .frame(minWidth: 310, maxWidth: 370, alignment: .top)
+
+            longTermTasksColumn
+                .frame(maxWidth: .infinity, alignment: .top)
+        }
+    }
+
+    private var dailyHabitsColumn: some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text("每日打卡")
                     .font(.system(size: 14, weight: .semibold))
-                Text("每日自动重置 · 专注达标即打卡")
+                Text("达标自动打卡")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
                 Spacer()
+                Button {
+                    showCreateHabitSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("新建每日任务")
             }
 
             if controller.dailyHabits.isEmpty {
-                FGCard(padding: 18) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("尚未添加每日任务")
-                                .font(.system(size: 13.5, weight: .medium))
-                            Text("例如「每天学习 LLM 60 分钟」，开启专注会自动累计今日进度并记录连续天数。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("创建每日任务") {
+                FGCard(padding: 20) {
+                    VStack(spacing: 10) {
+                        FGEmptyState(
+                            icon: "flame",
+                            title: "暂无每日打卡",
+                            subtitle: "例如「每天学习 LLM 60 分钟」，专注达标即自动打卡并记录连续天数。"
+                        )
+                        Button("新建每日任务") {
                             showCreateHabitSheet = true
                         }
                         .buttonStyle(.bordered)
                     }
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 14)], spacing: 14) {
+                VStack(spacing: 12) {
                     ForEach(controller.dailyHabits) { habit in
                         DailyHabitCard(
                             habit: habit,
@@ -178,107 +305,6 @@ struct TasksTabView: View {
         }
     }
 
-    // MARK: - Two-Column Quick & Long-Term Workspace
-
-    private var twoColumnWorkspace: some View {
-        HStack(alignment: .top, spacing: 20) {
-            quickTasksColumn
-                .frame(minWidth: 300, maxWidth: 380, alignment: .top)
-
-            longTermTasksColumn
-                .frame(maxWidth: .infinity, alignment: .top)
-        }
-    }
-
-    private var quickTasksColumn: some View {
-        FGCard(padding: 18) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("顺手任务")
-                        .font(.system(size: 14, weight: .semibold))
-                    Spacer()
-                    Picker("", selection: $quickFilter) {
-                        ForEach(TaskListFilter.allCases) { f in
-                            Text(f.rawValue).tag(f)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .frame(width: 158)
-                }
-
-                // Inline quick capture
-                VStack(spacing: 6) {
-                    HStack(spacing: 6) {
-                        TextField("随手记下一件小事，回车添加…", text: $quickTitle)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12.5))
-                            .onSubmit { submitQuickTask() }
-
-                        Button {
-                            submitQuickTask()
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11.5, weight: .semibold))
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-
-                    HStack(spacing: 6) {
-                        Picker("", selection: $quickPriority) {
-                            ForEach(TaskPriority.allCases) { p in
-                                Text("优先级·\(p.displayName)").tag(p)
-                            }
-                        }
-                        .labelsHidden()
-                        .controlSize(.mini)
-                        .frame(width: 86)
-
-                        Picker("", selection: $quickProfileId) {
-                            Text("不绑定场景").tag(UUID?.none)
-                            ForEach(controller.focusProfiles) { p in
-                                Text(p.name).tag(UUID?.some(p.id))
-                            }
-                        }
-                        .labelsHidden()
-                        .controlSize(.mini)
-                        Spacer()
-                    }
-                }
-
-                if filteredQuickTasks.isEmpty {
-                    FGEmptyState(
-                        icon: quickFilter == .completed ? "checkmark.circle" : "tray",
-                        title: quickFilter == .active ? "暂无待办" : "暂无记录"
-                    )
-                    .frame(minHeight: 160)
-                } else {
-                    VStack(spacing: 2) {
-                        ForEach(filteredQuickTasks) { task in
-                            QuickTaskRow(
-                                task: task,
-                                boundProfile: controller.profile(for: task.profileId),
-                                allProfiles: controller.focusProfiles,
-                                isFocusingNow: controller.activeSession?.taskId == task.id,
-                                onToggleComplete: { controller.toggleTaskCompleted(task) },
-                                onStartFocus: { mins in controller.startFocusForTask(task, plannedMinutes: mins) },
-                                onBindProfile: { pid in controller.setTaskProfile(id: task.id, profileId: pid) },
-                                onPromote: { controller.promoteQuickTaskToLongTerm(task) },
-                                onEdit: { editingTask = task },
-                                onDelete: { controller.deleteTask(id: task.id) }
-                            )
-                            if task.id != filteredQuickTasks.last?.id {
-                                Divider().opacity(0.45).padding(.leading, 28)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private var longTermTasksColumn: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -286,14 +312,17 @@ struct TasksTabView: View {
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
                 Picker("", selection: $longTermFilter) {
-                    ForEach(TaskListFilter.allCases) { f in
+                    ForEach(LongTermTaskFilter.allCases) { f in
                         Text(f.rawValue).tag(f)
                     }
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                .frame(width: 158)
+                .frame(width: 248)
+                .onChange(of: longTermFilter) { _, _ in
+                    showAllLongTermResults = false
+                }
             }
 
             if filteredLongTermTasks.isEmpty {
@@ -301,10 +330,10 @@ struct TasksTabView: View {
                     VStack(spacing: 10) {
                         FGEmptyState(
                             icon: "flag",
-                            title: longTermFilter == .active ? "暂无长期目标" : "暂无记录",
-                            subtitle: longTermFilter == .active ? "把跨多天的大目标拆解成具体步骤，持续推进。" : ""
+                            title: emptyLongTermTitle,
+                            subtitle: (longTermFilter == .open || longTermFilter == .todo) ? "把跨多天的大目标拆解成具体步骤，持续推进。" : ""
                         )
-                        if longTermFilter == .active {
+                        if longTermFilter == .open || longTermFilter == .todo {
                             Button("新建长期目标") {
                                 showCreateLongTermSheet = true
                             }
@@ -314,20 +343,23 @@ struct TasksTabView: View {
                 }
             } else {
                 VStack(spacing: 12) {
-                    ForEach(filteredLongTermTasks) { task in
+                    ForEach(displayedLongTermTasks) { task in
                         LongTermTaskCard(
                             task: task,
                             boundProfile: controller.profile(for: task.profileId),
                             allProfiles: controller.focusProfiles,
                             isFocusingNow: controller.activeSession?.taskId == task.id,
-                            onStartFocus: { sub, mins in
-                                controller.startFocusForTask(task, subtask: sub, plannedMinutes: mins)
+                            onStartFocus: { sub, mins, autoNext in
+                                controller.startFocusForTask(task, subtask: sub, plannedMinutes: mins, autoPickNextSubtask: autoNext)
                             },
                             onToggleSubtask: { subId in
                                 controller.toggleSubtask(id: subId)
                             },
-                            onAddSubtask: { title in
-                                controller.addSubtask(taskId: task.id, title: title)
+                            onAddSubtask: { title, profileId in
+                                controller.addSubtask(taskId: task.id, title: title, profileId: profileId)
+                            },
+                            onBindSubtaskProfile: { subId, profileId in
+                                controller.setSubtaskProfile(id: subId, profileId: profileId)
                             },
                             onDeleteSubtask: { subId in
                                 controller.deleteSubtask(id: subId)
@@ -349,8 +381,27 @@ struct TasksTabView: View {
                             }
                         )
                     }
+
+                    if displayedLongTermTasks.count < filteredLongTermTasks.count {
+                        Button("展开剩余 \(filteredLongTermTasks.count - displayedLongTermTasks.count) 条记录") {
+                            showAllLongTermResults = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .padding(.top, 4)
+                    }
                 }
             }
+        }
+    }
+
+    private var emptyLongTermTitle: String {
+        switch longTermFilter {
+        case .open: return "暂无未完成的长期目标"
+        case .todo: return "暂无待办长期目标"
+        case .inProgress: return "暂无进行中的长期目标"
+        case .completed: return "暂无已完成的长期目标"
+        case .all: return "暂无长期目标"
         }
     }
 
@@ -628,9 +679,10 @@ private struct LongTermTaskCard: View {
     let boundProfile: FocusProfile?
     let allProfiles: [FocusProfile]
     let isFocusingNow: Bool
-    let onStartFocus: (TaskSubtask?, Int?) -> Void
+    let onStartFocus: (TaskSubtask?, Int?, Bool) -> Void
     let onToggleSubtask: (Int64) -> Void
-    let onAddSubtask: (String) -> Void
+    let onAddSubtask: (String, UUID?) -> Void
+    let onBindSubtaskProfile: (Int64, UUID?) -> Void
     let onDeleteSubtask: (Int64) -> Void
     let onUpdateManualProgress: (Int) -> Void
     let onBindProfile: (UUID?) -> Void
@@ -639,6 +691,7 @@ private struct LongTermTaskCard: View {
     let onDelete: () -> Void
 
     @State private var newSubtaskTitle: String = ""
+    @State private var newSubtaskProfileId: UUID? = nil
     @State private var sliderValue: Double = 0
 
     var body: some View {
@@ -710,13 +763,30 @@ private struct LongTermTaskCard: View {
                     HStack(spacing: 6) {
                         if !task.isCompleted {
                             Menu {
-                                Button("专注 15 分钟") { onStartFocus(nil, 15) }
-                                Button("专注 25 分钟") { onStartFocus(nil, 25) }
-                                Button("专注 45 分钟") { onStartFocus(nil, 45) }
-                                Button("专注 60 分钟") { onStartFocus(nil, 60) }
-                                Button("不限时专注") { onStartFocus(nil, nil) }
+                                if let next = task.nextPendingSubtask {
+                                    Section("推进下一步：\(next.title)") {
+                                        Button("专注 15 分钟") { onStartFocus(next, 15, true) }
+                                        Button("专注 25 分钟") { onStartFocus(next, 25, true) }
+                                        Button("专注 45 分钟") { onStartFocus(next, 45, true) }
+                                        Button("专注 60 分钟") { onStartFocus(next, 60, true) }
+                                        Button("不限时专注") { onStartFocus(next, nil, true) }
+                                    }
+                                    Divider()
+                                    Menu("专注整个主任务（不指定步骤）") {
+                                        Button("25 分钟") { onStartFocus(nil, 25, false) }
+                                        Button("45 分钟") { onStartFocus(nil, 45, false) }
+                                        Button("60 分钟") { onStartFocus(nil, 60, false) }
+                                        Button("不限时") { onStartFocus(nil, nil, false) }
+                                    }
+                                } else {
+                                    Button("专注 15 分钟") { onStartFocus(nil, 15, false) }
+                                    Button("专注 25 分钟") { onStartFocus(nil, 25, false) }
+                                    Button("专注 45 分钟") { onStartFocus(nil, 45, false) }
+                                    Button("专注 60 分钟") { onStartFocus(nil, 60, false) }
+                                    Button("不限时专注") { onStartFocus(nil, nil, false) }
+                                }
                             } label: {
-                                Label("专注", systemImage: "play.fill")
+                                Label(task.nextPendingSubtask != nil ? "推进下一步" : "专注", systemImage: "play.fill")
                                     .font(.system(size: 11.5, weight: .medium))
                             }
                             .menuStyle(.borderedButton)
@@ -806,48 +876,18 @@ private struct LongTermTaskCard: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(task.subtasks) { sub in
-                            HStack(spacing: 8) {
-                                Button {
-                                    onToggleSubtask(sub.id)
-                                } label: {
-                                    Image(systemName: sub.isCompleted ? "checkmark.square.fill" : "square")
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(sub.isCompleted ? FGTheme.focus : Color.secondary.opacity(0.45))
-                                }
-                                .buttonStyle(.plain)
-
-                                Text(sub.title)
-                                    .font(.system(size: 12.5))
-                                    .strikethrough(sub.isCompleted)
-                                    .foregroundStyle(sub.isCompleted ? .tertiary : .primary)
-
-                                Spacer()
-
-                                if !sub.isCompleted && !task.isCompleted {
-                                    Menu {
-                                        Button("专注 15 分钟") { onStartFocus(sub, 15) }
-                                        Button("专注 25 分钟") { onStartFocus(sub, 25) }
-                                        Button("专注 45 分钟") { onStartFocus(sub, 45) }
-                                        Button("专注 60 分钟") { onStartFocus(sub, 60) }
-                                        Button("不限时专注") { onStartFocus(sub, nil) }
-                                    } label: {
-                                        Image(systemName: "play.fill")
-                                            .font(.system(size: 9))
-                                    }
-                                    .menuStyle(.borderedButton)
-                                    .controlSize(.mini)
-                                    .help("选择时长并专注此步骤")
-                                }
-
-                                Button {
-                                    onDeleteSubtask(sub.id)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9.5))
-                                        .foregroundStyle(.quaternary)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            SubtaskRowView(
+                                sub: sub,
+                                isNextAction: task.nextPendingSubtask?.id == sub.id && !task.isCompleted,
+                                isParentCompleted: task.isCompleted,
+                                ownProfile: allProfiles.first(where: { $0.id == sub.profileId }),
+                                parentProfile: boundProfile,
+                                allProfiles: allProfiles,
+                                onToggle: { onToggleSubtask(sub.id) },
+                                onStartFocus: { mins in onStartFocus(sub, mins, false) },
+                                onBindProfile: { pid in onBindSubtaskProfile(sub.id, pid) },
+                                onDelete: { onDeleteSubtask(sub.id) }
+                            )
                         }
 
                         if !task.isCompleted {
@@ -861,15 +901,159 @@ private struct LongTermTaskCard: View {
                                     .onSubmit {
                                         let t = newSubtaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                                         guard !t.isEmpty else { return }
-                                        onAddSubtask(t)
+                                        onAddSubtask(t, newSubtaskProfileId)
                                         newSubtaskTitle = ""
+                                        newSubtaskProfileId = nil
                                     }
+
+                                Menu {
+                                    Button {
+                                        newSubtaskProfileId = nil
+                                    } label: {
+                                        if newSubtaskProfileId == nil {
+                                            Label("跟随主任务场景", systemImage: "checkmark")
+                                        } else {
+                                            Text("跟随主任务场景")
+                                        }
+                                    }
+                                    Divider()
+                                    ForEach(allProfiles) { p in
+                                        Button {
+                                            newSubtaskProfileId = p.id
+                                        } label: {
+                                            if newSubtaskProfileId == p.id {
+                                                Label(p.name, systemImage: "checkmark")
+                                            } else {
+                                                Text(p.name)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    if let chosen = allProfiles.first(where: { $0.id == newSubtaskProfileId }) {
+                                        Text(chosen.name)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(FGTheme.accent)
+                                    } else {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                .help("可选：为此步骤单独指定专注场景（默认跟随主任务）")
                             }
                             .padding(.top, 2)
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+private struct SubtaskRowView: View {
+    let sub: TaskSubtask
+    let isNextAction: Bool
+    let isParentCompleted: Bool
+    let ownProfile: FocusProfile?
+    let parentProfile: FocusProfile?
+    let allProfiles: [FocusProfile]
+    let onToggle: () -> Void
+    let onStartFocus: (Int?) -> Void
+    let onBindProfile: (UUID?) -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onToggle) {
+                Image(systemName: sub.isCompleted ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(sub.isCompleted ? FGTheme.focus : Color.secondary.opacity(0.45))
+            }
+            .buttonStyle(.plain)
+
+            Text(sub.title)
+                .font(.system(size: 12.5, weight: isNextAction ? .medium : .regular))
+                .strikethrough(sub.isCompleted)
+                .foregroundStyle(sub.isCompleted ? .tertiary : .primary)
+
+            // Scene override pill (shown cleanly when overridden, or subtle icon on hover)
+            if !sub.isCompleted && !isParentCompleted {
+                Menu {
+                    Button {
+                        onBindProfile(nil)
+                    } label: {
+                        let parentLabel = parentProfile.map { "跟随主任务（\($0.name)）" } ?? "跟随主任务（不绑定）"
+                        if ownProfile == nil {
+                            Label(parentLabel, systemImage: "checkmark")
+                        } else {
+                            Text(parentLabel)
+                        }
+                    }
+                    Divider()
+                    ForEach(allProfiles) { p in
+                        Button {
+                            onBindProfile(p.id)
+                        } label: {
+                            if ownProfile?.id == p.id {
+                                Label(p.name, systemImage: "checkmark")
+                            } else {
+                                Text(p.name)
+                            }
+                        }
+                    }
+                } label: {
+                    if let ownProfile {
+                        Text(ownProfile.name)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(FGTheme.subtleFill))
+                    } else if isHovered {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("为此子步骤单独绑定专注场景（覆盖主任务默认场景）")
+            }
+
+            Spacer()
+
+            if !sub.isCompleted && !isParentCompleted {
+                Menu {
+                    Button("专注 15 分钟") { onStartFocus(15) }
+                    Button("专注 25 分钟") { onStartFocus(25) }
+                    Button("专注 45 分钟") { onStartFocus(45) }
+                    Button("专注 60 分钟") { onStartFocus(60) }
+                    Button("不限时专注") { onStartFocus(nil) }
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 9))
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.mini)
+                .help("选择时长并专注此步骤")
+            }
+
+            Button(action: onDelete) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.quaternary)
+            }
+            .buttonStyle(.plain)
+            .opacity(isHovered ? 1 : 0.45)
+        }
+        .onHover { hovering in
+            isHovered = hovering
         }
     }
 }

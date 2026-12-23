@@ -92,6 +92,7 @@ public struct ActivitySnapshot: Equatable, Codable {
     public let url: String?
     public let domain: String?
     public let isIdle: Bool
+    public let idleSeconds: TimeInterval
 
     public init(
         timestamp: Date = Date(),
@@ -100,7 +101,8 @@ public struct ActivitySnapshot: Equatable, Codable {
         windowTitle: String,
         url: String? = nil,
         domain: String? = nil,
-        isIdle: Bool = false
+        isIdle: Bool = false,
+        idleSeconds: TimeInterval = 0
     ) {
         self.timestamp = timestamp
         self.appName = appName
@@ -109,6 +111,7 @@ public struct ActivitySnapshot: Equatable, Codable {
         self.url = url
         self.domain = domain
         self.isIdle = isIdle
+        self.idleSeconds = max(0, idleSeconds)
     }
 
     public var primaryDisplayTarget: String {
@@ -336,6 +339,7 @@ public struct TaskSubtask: Identifiable, Codable, Equatable {
     public var createdAt: Date
     public var completedAt: Date?
     public var sortOrder: Int
+    public var profileId: UUID?
 
     public init(
         id: Int64 = 0,
@@ -344,7 +348,8 @@ public struct TaskSubtask: Identifiable, Codable, Equatable {
         isCompleted: Bool = false,
         createdAt: Date = Date(),
         completedAt: Date? = nil,
-        sortOrder: Int = 0
+        sortOrder: Int = 0,
+        profileId: UUID? = nil
     ) {
         self.id = id
         self.taskId = taskId
@@ -353,6 +358,7 @@ public struct TaskSubtask: Identifiable, Codable, Equatable {
         self.createdAt = createdAt
         self.completedAt = completedAt
         self.sortOrder = sortOrder
+        self.profileId = profileId
     }
 }
 
@@ -424,6 +430,14 @@ public struct PlanTask: Identifiable, Codable, Equatable {
         guard let dueDate, !isCompleted else { return false }
         let startOfToday = Calendar.current.startOfDay(for: Date())
         return dueDate < startOfToday
+    }
+
+    public var nextPendingSubtask: TaskSubtask? {
+        subtasks.first(where: { !$0.isCompleted })
+    }
+
+    public func effectiveProfileId(for subtask: TaskSubtask? = nil) -> UUID? {
+        subtask?.profileId ?? profileId
     }
 }
 

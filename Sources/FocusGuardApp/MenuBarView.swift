@@ -281,13 +281,15 @@ struct MenuBarView: View {
                         if !openLong.isEmpty {
                             Divider()
                             ForEach(openLong.prefix(6)) { task in
-                                Button("长期 · \(task.title)") {
+                                let nextStep = task.nextPendingSubtask
+                                let labelText = nextStep.map { "长期 · \(task.title) · \($0.title)" } ?? "长期 · \(task.title)"
+                                Button(labelText) {
                                     controller.startFocusForTask(task, plannedMinutes: selectedMinutes)
                                 }
                             }
                         }
                     } label: {
-                        Text("从任务启动 ▾")
+                        Text("从任务启动")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(FGTheme.accent)
                     }

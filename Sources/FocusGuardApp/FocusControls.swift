@@ -41,6 +41,7 @@ struct ActiveTimerControlMenu: View {
             )
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("点击随时调整专注时长")
     }
@@ -265,16 +266,47 @@ struct UnifiedFocusLauncherBar: View {
             if !openLong.isEmpty {
                 Section("长期目标") {
                     ForEach(openLong) { task in
-                        Button {
-                            selectedTaskId = task.id
-                            selectedHabitId = nil
-                            goalText = task.title
-                            if let pid = task.profileId {
-                                controller.selectActiveProfile(id: pid)
+                        let pendingSubs = task.subtasks.filter { !$0.isCompleted }
+                        if pendingSubs.isEmpty {
+                            Button {
+                                selectedTaskId = task.id
+                                selectedHabitId = nil
+                                goalText = task.title
+                                if let pid = task.profileId {
+                                    controller.selectActiveProfile(id: pid)
+                                }
+                            } label: {
+                                let sceneSuffix = controller.profile(for: task.profileId).map { " [\($0.name)]" } ?? ""
+                                Text("\(task.title)\(sceneSuffix)")
                             }
-                        } label: {
-                            let sceneSuffix = controller.profile(for: task.profileId).map { " [\($0.name)]" } ?? ""
-                            Text("\(task.title)\(sceneSuffix)")
+                        } else {
+                            Menu(task.title) {
+                                ForEach(pendingSubs) { sub in
+                                    Button {
+                                        selectedTaskId = task.id
+                                        selectedHabitId = nil
+                                        goalText = "\(task.title) · \(sub.title)"
+                                        if let pid = task.effectiveProfileId(for: sub) {
+                                            controller.selectActiveProfile(id: pid)
+                                        }
+                                    } label: {
+                                        let effPid = task.effectiveProfileId(for: sub)
+                                        let sceneSuffix = controller.profile(for: effPid).map { " [\($0.name)]" } ?? ""
+                                        Text("\(sub.title)\(sceneSuffix)")
+                                    }
+                                }
+                                Divider()
+                                Button {
+                                    selectedTaskId = task.id
+                                    selectedHabitId = nil
+                                    goalText = task.title
+                                    if let pid = task.profileId {
+                                        controller.selectActiveProfile(id: pid)
+                                    }
+                                } label: {
+                                    Text("整个主任务")
+                                }
+                            }
                         }
                     }
                 }

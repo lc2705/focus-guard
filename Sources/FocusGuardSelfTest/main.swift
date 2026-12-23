@@ -314,6 +314,103 @@ func runAllTests() throws {
     db.updateSessionPlannedMinutes(id: liveSess.id, plannedMinutes: 40)
     let reloadedSess = db.fetchRecentSessions(limit: 5).first(where: { $0.id == liveSess.id })!
     check(reloadedSess.plannedDurationMinutes == 40, "updateSessionPlannedMinutes updates DB")
+
+    // 10. SupervisionEngine recentFocusedApps history & clearLastFocusedApp
+    let histSup = SupervisionEngine()
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    _ = histSup.processTick(
+        snapshot: ActivitySnapshot(timestamp: t0, appName: "Visual Studio Code", bundleId: "com.microsoft.VSCode", windowTitle: "a.swift"),
+        classification: ClassificationResult(category: .focused, source: .profileAllowed, reason: "IDE"),
+        activeSession: nil,
+        config: SupervisionConfig(),
+        now: t0
+    )
+    _ = histSup.processTick(
+        snapshot: ActivitySnapshot(timestamp: t0.addingTimeInterval(5), appName: "Google Chrome", bundleId: "com.google.Chrome", windowTitle: "GitHub"),
+        classification: ClassificationResult(category: .focused, source: .profileAllowed, reason: "GitHub"),
+        activeSession: nil,
+        config: SupervisionConfig(),
+        now: t0.addingTimeInterval(5)
+    )
+    check(histSup.recentFocusedApps.count == 2, "Tracks multiple recent focused apps")
+    check(histSup.recentFocusedApps[0].appName == "Google Chrome", "Most recent focused app is first")
+    check(histSup.recentFocusedApps[1].appName == "Visual Studio Code", "Previous focused app preserved for fallback")
+    histSup.clearLastFocusedApp()
+    check(histSup.lastFocusedApp == nil && histSup.recentFocusedApps.isEmpty, "clearLastFocusedApp clears stale history")
+
+    // 11. Subtask profile override & Next Action inheritance
+    let phasedTask = db.createTask(
+        title: "重构引擎",
+        kind: .longTerm,
+        initialSubtasks: ["调研方案", "核心编码"],
+        profileId: codeProfile.id
+    )
+    let researchSub = phasedTask.subtasks[0]
+    let codingSub = phasedTask.subtasks[1]
+    db.setSubtaskProfile(id: researchSub.id, profileId: researchProfile.id)
+    let reloadedPhased = db.fetchTasks().first(where: { $0.id == phasedTask.id })!
+    check(reloadedPhased.nextPendingSubtask?.id == researchSub.id, "Next Action starts with first pending subtask")
+    check(reloadedPhased.effectiveProfileId(for: reloadedPhased.subtasks[0]) == researchProfile.id, "Subtask profile overrides parent profile")
+    check(reloadedPhased.effectiveProfileId(for: reloadedPhased.subtasks[1]) == codeProfile.id, "Subtask without override inherits parent profile")
+    db.toggleSubtask(id: researchSub.id)
+    let reloadedPhased2 = db.fetchTasks().first(where: { $0.id == phasedTask.id })!
+    check(reloadedPhased2.nextPendingSubtask?.id == codingSub.id, "Completing step 1 advances Next Action to step 2")
+
+    // 12. Away-from-desk idle guard (non-video pauses distraction at >= 45s idle; video still escalates)
+    let awaySup = SupervisionEngine()
+    var awayCfg = SupervisionConfig()
+    awayCfg.gentleReminderSeconds = 20
+    awayCfg.strongShieldEnabled = true
+    awayCfg.strongShieldSeconds = 50
+    let awayBase = Date(timeIntervalSince1970: 1_700_005_000)
+    let feishuAwayCls = ClassificationResult(category: .distracted, source: .profileBlocked, reason: "屏蔽应用")
+    var feishuShieldTriggered = false
+    for sec in stride(from: 5, through: 90, by: 5) {
+        let snap = ActivitySnapshot(
+            timestamp: awayBase.addingTimeInterval(TimeInterval(sec)),
+            appName: "Feishu",
+            bundleId: "com.electron.lark",
+            windowTitle: "消息",
+            idleSeconds: TimeInterval(sec)
+        )
+        let alerts = awaySup.processTick(
+            snapshot: snap,
+            classification: feishuAwayCls,
+            activeSession: nil,
+            config: awayCfg,
+            now: awayBase.addingTimeInterval(TimeInterval(sec))
+        )
+        if alerts.contains(where: { $0.kind == .strongShield }) {
+            feishuShieldTriggered = true
+        }
+    }
+    check(!feishuShieldTriggered, "Stepping away with Feishu open does not trigger stale full-screen shield")
+
+    let videoSup = SupervisionEngine()
+    var biliShieldTriggered = false
+    let biliCls = ClassificationResult(category: .distracted, source: .defaultRule, reason: "视频")
+    for sec in stride(from: 5, through: 70, by: 5) {
+        let snap = ActivitySnapshot(
+            timestamp: awayBase.addingTimeInterval(TimeInterval(sec)),
+            appName: "Google Chrome",
+            bundleId: "com.google.Chrome",
+            windowTitle: "摸鱼视频",
+            url: "https://www.bilibili.com/video/1",
+            domain: "bilibili.com",
+            idleSeconds: TimeInterval(sec)
+        )
+        let alerts = videoSup.processTick(
+            snapshot: snap,
+            classification: biliCls,
+            activeSession: nil,
+            config: awayCfg,
+            now: awayBase.addingTimeInterval(TimeInterval(sec))
+        )
+        if alerts.contains(where: { $0.kind == .strongShield }) {
+            biliShieldTriggered = true
+        }
+    }
+    check(biliShieldTriggered, "Hands-free video watching on Bilibili still triggers strong shield")
 }
 
 do {

@@ -89,7 +89,8 @@ public final class DatabaseManager {
             is_completed INTEGER NOT NULL DEFAULT 0,
             created_at REAL NOT NULL,
             completed_at REAL,
-            sort_order INTEGER NOT NULL DEFAULT 0
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            profile_id TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_subtasks_task ON task_subtasks(task_id);
@@ -138,6 +139,7 @@ public final class DatabaseManager {
             _ = sqlite3_exec(db, "ALTER TABLE focus_sessions ADD COLUMN habit_id INTEGER;", nil, nil, nil)
             _ = sqlite3_exec(db, "ALTER TABLE plan_tasks ADD COLUMN profile_id TEXT;", nil, nil, nil)
             _ = sqlite3_exec(db, "ALTER TABLE daily_habits ADD COLUMN profile_id TEXT;", nil, nil, nil)
+            _ = sqlite3_exec(db, "ALTER TABLE task_subtasks ADD COLUMN profile_id TEXT;", nil, nil, nil)
         }
     }
 
@@ -708,7 +710,7 @@ public final class DatabaseManager {
     }
 
     @discardableResult
-    public func addSubtask(taskId: Int64, title: String, now: Date = Date()) -> TaskSubtask {
+    public func addSubtask(taskId: Int64, title: String, profileId: UUID? = nil, now: Date = Date()) -> TaskSubtask {
         queue.sync {
             var maxOrder = 0
             var countStmt: OpaquePointer?
@@ -719,7 +721,7 @@ public final class DatabaseManager {
                 }
                 sqlite3_finalize(countStmt)
             }
-            let sub = insertSubtaskUnlocked(taskId: taskId, title: title, sortOrder: maxOrder, now: now)
+            let sub = insertSubtaskUnlocked(taskId: taskId, title: title, sortOrder: maxOrder, profileId: profileId, now: now)
             // If parent task was already done, reopen to inProgress because a new step was added
             var reopenStmt: OpaquePointer?
             if sqlite3_prepare_v2(db, "UPDATE plan_tasks SET status = CASE WHEN status = 'done' THEN 'inProgress' ELSE status END, completed_at = CASE WHEN status = 'done' THEN NULL ELSE completed_at END, updated_at = ? WHERE id = ?;", -1, &reopenStmt, nil) == SQLITE_OK {
@@ -729,6 +731,18 @@ public final class DatabaseManager {
                 sqlite3_finalize(reopenStmt)
             }
             return sub
+        }
+    }
+
+    public func setSubtaskProfile(id: Int64, profileId: UUID?) {
+        queue.sync {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "UPDATE task_subtasks SET profile_id = ? WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+                bindOptionalText(stmt, 1, profileId?.uuidString)
+                sqlite3_bind_int64(stmt, 2, id)
+                sqlite3_step(stmt)
+                sqlite3_finalize(stmt)
+            }
         }
     }
 
@@ -811,7 +825,7 @@ public final class DatabaseManager {
         queue.sync {
             var subtasksByTask: [Int64: [TaskSubtask]] = [:]
             var subStmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "SELECT id, task_id, title, is_completed, created_at, completed_at, sort_order FROM task_subtasks ORDER BY sort_order ASC, id ASC;", -1, &subStmt, nil) == SQLITE_OK {
+            if sqlite3_prepare_v2(db, "SELECT id, task_id, title, is_completed, created_at, completed_at, sort_order, profile_id FROM task_subtasks ORDER BY sort_order ASC, id ASC;", -1, &subStmt, nil) == SQLITE_OK {
                 while sqlite3_step(subStmt) == SQLITE_ROW {
                     let id = sqlite3_column_int64(subStmt, 0)
                     let tid = sqlite3_column_int64(subStmt, 1)
@@ -820,6 +834,7 @@ public final class DatabaseManager {
                     let created = Date(timeIntervalSince1970: sqlite3_column_double(subStmt, 4))
                     let completed: Date? = sqlite3_column_type(subStmt, 5) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(subStmt, 5))
                     let order = Int(sqlite3_column_int(subStmt, 6))
+                    let subProfileId = readText(subStmt, 7).flatMap { UUID(uuidString: $0) }
                     subtasksByTask[tid, default: []].append(TaskSubtask(
                         id: id,
                         taskId: tid,
@@ -827,7 +842,8 @@ public final class DatabaseManager {
                         isCompleted: done,
                         createdAt: created,
                         completedAt: completed,
-                        sortOrder: order
+                        sortOrder: order,
+                        profileId: subProfileId
                     ))
                 }
                 sqlite3_finalize(subStmt)
@@ -1285,20 +1301,21 @@ public final class DatabaseManager {
         )
     }
 
-    private func insertSubtaskUnlocked(taskId: Int64, title: String, sortOrder: Int, now: Date) -> TaskSubtask {
-        let sql = "INSERT INTO task_subtasks (task_id, title, is_completed, created_at, completed_at, sort_order) VALUES (?, ?, 0, ?, NULL, ?);"
+    private func insertSubtaskUnlocked(taskId: Int64, title: String, sortOrder: Int, profileId: UUID? = nil, now: Date) -> TaskSubtask {
+        let sql = "INSERT INTO task_subtasks (task_id, title, is_completed, created_at, completed_at, sort_order, profile_id) VALUES (?, ?, 0, ?, NULL, ?, ?);"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            return TaskSubtask(id: -1, taskId: taskId, title: title, sortOrder: sortOrder)
+            return TaskSubtask(id: -1, taskId: taskId, title: title, sortOrder: sortOrder, profileId: profileId)
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_int64(stmt, 1, taskId)
         bindText(stmt, 2, title)
         sqlite3_bind_double(stmt, 3, now.timeIntervalSince1970)
         sqlite3_bind_int(stmt, 4, Int32(sortOrder))
+        bindOptionalText(stmt, 5, profileId?.uuidString)
         sqlite3_step(stmt)
         let id = sqlite3_last_insert_rowid(db)
-        return TaskSubtask(id: id, taskId: taskId, title: title, isCompleted: false, createdAt: now, completedAt: nil, sortOrder: sortOrder)
+        return TaskSubtask(id: id, taskId: taskId, title: title, isCompleted: false, createdAt: now, completedAt: nil, sortOrder: sortOrder, profileId: profileId)
     }
 
     // MARK: - Alerts
