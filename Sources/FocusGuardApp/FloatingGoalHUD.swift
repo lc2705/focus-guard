@@ -15,25 +15,38 @@ final class FloatingGoalHUDController {
     private static let posXKey = "FocusGuard.FloatingHUD.OriginX"
     private static let posYKey = "FocusGuard.FloatingHUD.OriginY"
 
+    var isVisible: Bool {
+        panel?.isVisible == true
+    }
+
     func update(controller: AppController) {
         guard let session = controller.activeSession,
               controller.supervisionConfig.floatingGoalHUDEnabled else {
             isTemporarilyHiddenForSessionId = nil
-            hide()
+            hide(controller: controller)
             return
         }
 
         if isTemporarilyHiddenForSessionId == session.id {
-            hide()
+            hide(controller: controller)
             return
         }
 
         show(controller: controller)
     }
 
-    func hideForCurrentSession(sessionId: Int64?) {
-        isTemporarilyHiddenForSessionId = sessionId
-        hide()
+    func restoreAndShow(controller: AppController) {
+        isTemporarilyHiddenForSessionId = nil
+        guard controller.activeSession != nil else {
+            hide(controller: controller)
+            return
+        }
+        show(controller: controller)
+    }
+
+    func hideForCurrentSession(controller: AppController) {
+        isTemporarilyHiddenForSessionId = controller.activeSession?.id
+        hide(controller: controller)
     }
 
     private func show(controller: AppController) {
@@ -60,18 +73,29 @@ final class FloatingGoalHUDController {
                     Self.saveOrigin(origin)
                 },
                 onDismissForSession: { [weak self] in
-                    self?.hideForCurrentSession(sessionId: controller.activeSession?.id)
+                    self?.hideForCurrentSession(controller: controller)
                 }
             )
             p.contentView = NSHostingView(rootView: contentView)
             p.setFrameOrigin(Self.initialOrigin(panelSize: p.frame.size))
             self.panel = p
+        } else if let p = panel {
+            let isVisibleOnAnyScreen = NSScreen.screens.contains { $0.visibleFrame.intersects(p.frame) }
+            if !isVisibleOnAnyScreen {
+                p.setFrameOrigin(Self.initialOrigin(panelSize: p.frame.size))
+            }
         }
         panel?.orderFrontRegardless()
+        if controller.isFloatingHUDVisible != true {
+            controller.isFloatingHUDVisible = true
+        }
     }
 
-    func hide() {
+    func hide(controller: AppController? = nil) {
         panel?.orderOut(nil)
+        if let controller, controller.isFloatingHUDVisible != false {
+            controller.isFloatingHUDVisible = false
+        }
     }
 
     private static func saveOrigin(_ origin: NSPoint) {

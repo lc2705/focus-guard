@@ -220,9 +220,21 @@ struct MenuBarView: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(2)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button("结束") {
                         controller.endFocusSession()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        controller.toggleFloatingHUD()
+                    } label: {
+                        Label(
+                            controller.isFloatingHUDVisible ? "隐藏悬浮条" : "显示悬浮条",
+                            systemImage: controller.isFloatingHUDVisible ? "pip.exit" : "pip.enter"
+                        )
+                        .font(.system(size: 11))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

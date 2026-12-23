@@ -148,6 +148,16 @@ struct UnifiedFocusLauncherBar: View {
                         .help("延长 5 分钟")
                     }
 
+                    Button {
+                        controller.toggleFloatingHUD()
+                    } label: {
+                        Image(systemName: controller.isFloatingHUDVisible ? "pip.exit" : "pip.enter")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(controller.isFloatingHUDVisible ? "隐藏悬浮条" : "显示悬浮条")
+
                     Button("结束") {
                         controller.endFocusSession()
                     }

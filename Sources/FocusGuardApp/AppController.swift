@@ -14,6 +14,7 @@ final class AppController: ObservableObject {
     @Published var recentSwitchCount: Int = 0
     @Published var isSnoozed: Bool = false
     @Published var snoozeRemainingSeconds: TimeInterval = 0
+    @Published var isFloatingHUDVisible: Bool = false
 
     @Published var selectedDate: Date = Date()
     @Published var dailySummary: DailySummary = DailySummary(
@@ -862,8 +863,24 @@ final class AppController: ObservableObject {
 
     func saveSupervisionConfig() {
         Self.saveJSON(supervisionConfig, to: configDir.appendingPathComponent("supervision.json"))
-        hudController.update(controller: self)
+        if supervisionConfig.floatingGoalHUDEnabled {
+            hudController.restoreAndShow(controller: self)
+        } else {
+            hudController.update(controller: self)
+        }
         onStatusBarNeedsRefresh?()
+    }
+
+    func toggleFloatingHUD() {
+        if isFloatingHUDVisible {
+            hudController.hideForCurrentSession(controller: self)
+        } else {
+            if !supervisionConfig.floatingGoalHUDEnabled {
+                supervisionConfig.floatingGoalHUDEnabled = true
+                Self.saveJSON(supervisionConfig, to: configDir.appendingPathComponent("supervision.json"))
+            }
+            hudController.restoreAndShow(controller: self)
+        }
     }
 
     func saveLLMConfig() {
