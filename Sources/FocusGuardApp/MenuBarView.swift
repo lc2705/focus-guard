@@ -17,6 +17,9 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerSection
+            if !controller.supervisionConfig.trackingEnabled {
+                trackingPausedBanner
+            }
             activeProfileStrip
             currentActivityCard
             focusSessionCard
@@ -46,14 +49,42 @@ struct MenuBarView: View {
             Toggle("", isOn: Binding(
                 get: { controller.supervisionConfig.trackingEnabled },
                 set: { newVal in
-                    controller.supervisionConfig.trackingEnabled = newVal
-                    controller.saveSupervisionConfig()
+                    controller.setTrackingEnabled(newVal)
                 }
             ))
             .toggleStyle(.switch)
             .controlSize(.mini)
             .help("开启或暂停监测")
         }
+    }
+
+    private var trackingPausedBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "pause.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(FGTheme.distraction)
+            Text("监测已暂停，暂不统计时段与排行")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer()
+            Button("恢复") {
+                controller.setTrackingEnabled(true)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(FGTheme.focus)
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: FGTheme.innerRadius, style: .continuous)
+                .fill(FGTheme.distraction.opacity(0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: FGTheme.innerRadius, style: .continuous)
+                        .strokeBorder(FGTheme.distraction.opacity(0.24), lineWidth: 1)
+                )
+        )
     }
 
     private var activeProfileStrip: some View {

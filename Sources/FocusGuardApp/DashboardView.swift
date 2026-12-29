@@ -125,12 +125,19 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 7) {
                     Circle()
-                        .fill(controller.supervisionConfig.trackingEnabled ? FGTheme.focus : FGTheme.idle)
+                        .fill(controller.supervisionConfig.trackingEnabled ? FGTheme.focus : FGTheme.distraction)
                         .frame(width: 6.5, height: 6.5)
                     Text(controller.supervisionConfig.trackingEnabled ? "监测运行中" : "监测已暂停")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(controller.supervisionConfig.trackingEnabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(FGTheme.distraction))
                     Spacer()
+                    if !controller.supervisionConfig.trackingEnabled {
+                        Button("恢复") {
+                            controller.setTrackingEnabled(true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
                 }
 
                 if let profile = controller.activeProfile {
@@ -313,6 +320,31 @@ private struct OverviewTabView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                    }
+                }
+
+                // Tracking Paused Notice
+                if !controller.supervisionConfig.trackingEnabled {
+                    FGCard(padding: 14, highlightColor: FGTheme.distraction) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "pause.circle.fill")
+                                .font(.system(size: 18))
+                                .foregroundStyle(FGTheme.distraction)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("行为监测已暂停")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("暂停期间不会统计时段分布、应用排行和任务时长；点击「恢复监测」或直接开始专注将自动恢复。")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("恢复监测") {
+                                controller.setTrackingEnabled(true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(FGTheme.focus)
+                            .controlSize(.small)
+                        }
                     }
                 }
 
@@ -1063,7 +1095,10 @@ private struct SettingsTabView: View {
     var body: some View {
         Form {
             Section("监督与提醒") {
-                Toggle("开启行为追踪与监督", isOn: $controller.supervisionConfig.trackingEnabled)
+                Toggle("开启行为追踪与监督", isOn: Binding(
+                    get: { controller.supervisionConfig.trackingEnabled },
+                    set: { controller.setTrackingEnabled($0) }
+                ))
                 Toggle("仅在开启专注目标时触发提醒", isOn: $controller.supervisionConfig.superviseOnlyInFocusSession)
                 Toggle("专注时显示顶部悬浮目标条", isOn: $controller.supervisionConfig.floatingGoalHUDEnabled)
                 Toggle("发送 macOS 系统通知", isOn: $controller.supervisionConfig.sendSystemNotifications)

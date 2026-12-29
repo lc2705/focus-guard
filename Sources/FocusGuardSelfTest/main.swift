@@ -411,6 +411,51 @@ func runAllTests() throws {
         }
     }
     check(biliShieldTriggered, "Hands-free video watching on Bilibili still triggers strong shield")
+
+    // 13. ActivitySegmentTracker sleep/lock/gap truncation
+    let segTmpPath = NSTemporaryDirectory() + "focusguard_segtracker_\(UUID().uuidString).sqlite"
+    defer { try? FileManager.default.removeItem(atPath: segTmpPath) }
+    let segDb = try DatabaseManager(dbPath: segTmpPath)
+    let tracker = ActivitySegmentTracker(defaultSegmentDuration: 2, maxContinuousGapSeconds: 15)
+
+    let s0 = cal.startOfDay(for: Date()).addingTimeInterval(10 * 3600)
+    let ideSnap = ActivitySnapshot(timestamp: s0, appName: "Xcode", bundleId: "com.apple.dt.Xcode", windowTitle: "App.swift")
+    let ideCls = ClassificationResult(category: .focused, source: .defaultRule, reason: "IDE")
+    let chatSnap = ActivitySnapshot(timestamp: s0, appName: "ChatGPT", bundleId: "com.openai.chat", windowTitle: "Chat")
+    let chatCls = ClassificationResult(category: .focused, source: .profileAllowed, reason: "AI")
+
+    // Normal continuous ticks: 0s -> 2s -> 4s -> switch at 6s
+    let id1 = tracker.recordSample(snapshot: ideSnap, classification: ideCls, sessionId: nil, now: s0, db: segDb)
+    _ = tracker.recordSample(snapshot: ideSnap, classification: ideCls, sessionId: nil, now: s0.addingTimeInterval(2), db: segDb)
+    _ = tracker.recordSample(snapshot: ideSnap, classification: ideCls, sessionId: nil, now: s0.addingTimeInterval(4), db: segDb)
+    let id2 = tracker.recordSample(snapshot: chatSnap, classification: chatCls, sessionId: nil, now: s0.addingTimeInterval(6), db: segDb)
+    check(id1 > 0 && id2 > id1, "Switching apps creates a new segment")
+
+    // Simulate a 4-hour sleep WITHOUT notification, waking into a DIFFERENT app (should NOT stretch id2!)
+    let afterSleep = s0.addingTimeInterval(6 + 4 * 3600)
+    let id3 = tracker.recordSample(snapshot: ideSnap, classification: ideCls, sessionId: nil, now: afterSleep, db: segDb)
+    check(id3 > id2, "Waking after long gap creates a new segment")
+
+    // Simulate a 2-hour sleep WITHOUT notification, waking into the SAME app (should NOT stretch id3!)
+    let afterSleep2 = afterSleep.addingTimeInterval(2 * 3600)
+    let id4 = tracker.recordSample(snapshot: ideSnap, classification: ideCls, sessionId: nil, now: afterSleep2, db: segDb)
+    check(id4 > id3, "Waking into same app after long gap creates a new segment instead of extending")
+
+    // Explicit sleep close seals within gap, wake close(at: nil) never stretches
+    _ = tracker.recordSample(snapshot: ideSnap, classification: ideCls, sessionId: nil, now: afterSleep2.addingTimeInterval(2), db: segDb)
+    tracker.closeActiveSegment(at: afterSleep2.addingTimeInterval(5), db: segDb)
+    tracker.closeActiveSegment(at: nil, db: segDb)
+    check(tracker.activeSegmentId == nil, "closeActiveSegment clears active segment")
+
+    let recorded = segDb.fetchSegments(forDay: s0)
+    let seg1Rec = recorded.first(where: { $0.id == id1 })
+    let seg2Rec = recorded.first(where: { $0.id == id2 })
+    let seg3Rec = recorded.first(where: { $0.id == id3 })
+    let seg4Rec = recorded.first(where: { $0.id == id4 })
+    check(abs((seg1Rec?.durationSeconds ?? -1) - 6.0) < 0.1, "Continuous segment 1 has exact 6s duration")
+    check(abs((seg2Rec?.durationSeconds ?? -1) - 2.0) < 0.1, "Pre-sleep segment 2 is NOT stretched across 4h sleep")
+    check(abs((seg3Rec?.durationSeconds ?? -1) - 2.0) < 0.1, "Pre-sleep segment 3 is NOT stretched across 2h same-app sleep")
+    check(abs((seg4Rec?.durationSeconds ?? -1) - 5.0) < 0.1, "Explicit closeActiveSegment seals segment 4 at 5s")
 }
 
 do {

@@ -57,9 +57,7 @@ final class AppController: ObservableObject {
     private let toastController = NudgeToastController()
     private let shieldController = FocusShieldWindowController()
 
-    private var activeSegmentId: Int64?
-    private var activeSegmentKey: String?
-    private var activeSegmentCategory: ActivityCategory?
+    private let segmentTracker = ActivitySegmentTracker()
     private var samplingTask: Task<Void, Never>?
     private var lastLLMContextKey: String?
     private var pendingLLMTask: Task<Void, Never>?
@@ -212,25 +210,46 @@ final class AppController: ObservableObject {
     }
 
     private func setupSystemLifecycleObservers() {
-        let dismissAction: @Sendable (Notification) -> Void = { [weak self] _ in
+        let sleepOrLockAction: @Sendable (Notification) -> Void = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.shieldController.dismiss()
                 self.toastController.dismiss()
                 self.supervisionEngine.resetDistractionStreak()
                 self.continuousDistractedSeconds = 0
+                self.segmentTracker.closeActiveSegment(at: Date(), db: self.db)
+                self.lastTaskTickTime = nil
+                self.flushPendingTaskTime()
+            }
+        }
+
+        let wakeOrUnlockAction: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.shieldController.dismiss()
+                self.toastController.dismiss()
+                self.supervisionEngine.resetDistractionStreak()
+                self.continuousDistractedSeconds = 0
+                // Detach without extending endTime so sleep/lock duration is never attributed to a segment
+                self.segmentTracker.closeActiveSegment(at: nil, db: self.db)
+                self.lastTaskTickTime = nil
             }
         }
 
         let wsCenter = NSWorkspace.shared.notificationCenter
-        wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: dismissAction)
-        wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: dismissAction)
-        wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: dismissAction)
-        wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main, using: dismissAction)
+        wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: sleepOrLockAction)
+        wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: wakeOrUnlockAction)
+        wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: sleepOrLockAction)
+        wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main, using: wakeOrUnlockAction)
 
         let distCenter = DistributedNotificationCenter.default()
-        distCenter.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main, using: dismissAction)
-        distCenter.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: dismissAction)
+        distCenter.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main, using: sleepOrLockAction)
+        distCenter.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: wakeOrUnlockAction)
+    }
+
+    func handleAppWillTerminate() {
+        flushPendingTaskTime()
+        segmentTracker.closeActiveSegment(at: Date(), db: db)
     }
 
     func openDashboard() {
@@ -277,6 +296,8 @@ final class AppController: ObservableObject {
         snoozeRemainingSeconds = supervisionEngine.remainingSnoozeSeconds(now: now)
 
         guard supervisionConfig.trackingEnabled else {
+            segmentTracker.closeActiveSegment(at: now, db: db)
+            lastTaskTickTime = nil
             hudController.update(controller: self)
             onStatusBarNeedsRefresh?()
             return
@@ -363,7 +384,7 @@ final class AppController: ObservableObject {
             )
             if shouldInvoke {
                 let targetKey = snapshot.contextKey
-                let segmentIdForUpdate = activeSegmentId
+                let segmentIdForUpdate = segmentTracker.activeSegmentId
                 let goal = activeSession?.goal
                 let cfg = llmConfig
                 pendingLLMTask = Task { [weak self] in
@@ -424,7 +445,7 @@ final class AppController: ObservableObject {
             currentClassification = result
             if let segId = segmentId {
                 db.updateSegmentClassification(id: segId, category: result.category, source: .llmJudge, reason: result.reason)
-                activeSegmentCategory = result.category
+                segmentTracker.updateActiveClassification(segmentId: segId, category: result.category)
             }
             onStatusBarNeedsRefresh?()
         } catch {
@@ -433,31 +454,13 @@ final class AppController: ObservableObject {
     }
 
     private func recordSegment(snapshot: ActivitySnapshot, classification: ClassificationResult, now: Date) {
-        let segKey = "\(snapshot.isIdle ? "idle" : snapshot.contextKey)|\(activeSession?.id ?? -1)"
-        if let id = activeSegmentId, activeSegmentKey == segKey, activeSegmentCategory == classification.category {
-            db.updateSegmentEnd(id: id, endTime: now)
-        } else {
-            if let prevId = activeSegmentId {
-                db.updateSegmentEnd(id: prevId, endTime: now)
-            }
-            let seg = ActivitySegment(
-                startTime: now,
-                endTime: now.addingTimeInterval(2),
-                appName: snapshot.appName,
-                bundleId: snapshot.bundleId,
-                windowTitle: snapshot.windowTitle,
-                url: snapshot.url,
-                domain: snapshot.domain,
-                category: classification.category,
-                source: classification.source,
-                reason: classification.reason,
-                sessionId: activeSession?.id
-            )
-            let newId = db.insertSegment(seg)
-            activeSegmentId = newId
-            activeSegmentKey = segKey
-            activeSegmentCategory = classification.category
-        }
+        segmentTracker.recordSample(
+            snapshot: snapshot,
+            classification: classification,
+            sessionId: activeSession?.id,
+            now: now,
+            db: db
+        )
     }
 
     private func handleAlert(_ alert: SupervisionAlert) {
@@ -481,6 +484,12 @@ final class AppController: ObservableObject {
     func startFocusSession(goal: String, plannedMinutes: Int?, taskId: Int64? = nil, habitId: Int64? = nil) {
         let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+
+        // Auto-resume tracking if paused so focus sessions always collect stats and supervise
+        if !supervisionConfig.trackingEnabled {
+            supervisionConfig.trackingEnabled = true
+            Self.saveJSON(supervisionConfig, to: configDir.appendingPathComponent("supervision.json"))
+        }
 
         flushPendingTaskTime()
         if let existing = activeSession {
@@ -827,9 +836,9 @@ final class AppController: ObservableObject {
         shieldController.dismiss()
         toastController.dismiss()
         currentClassification = ClassificationResult(category: .focused, source: .temporaryAllow, reason: "已临时放行 \(minutes) 分钟")
-        if let segId = activeSegmentId {
+        if let segId = segmentTracker.activeSegmentId {
             db.updateSegmentClassification(id: segId, category: .focused, source: .temporaryAllow, reason: currentClassification.reason)
-            activeSegmentCategory = .focused
+            segmentTracker.updateActiveClassification(segmentId: segId, category: .focused)
         }
         onStatusBarNeedsRefresh?()
     }
@@ -862,10 +871,10 @@ final class AppController: ObservableObject {
             supervisionEngine.resetDistractionStreak()
             shieldController.dismiss()
         }
-        if let segId = activeSegmentId,
+        if let segId = segmentTracker.activeSegmentId,
            (domain != nil && currentSnapshot.domain == domain) || (domain == nil && currentSnapshot.appName == appName) {
             db.updateSegmentClassification(id: segId, category: category, source: .customRule, reason: "手动标记为\(category.displayName)")
-            activeSegmentCategory = category
+            segmentTracker.updateActiveClassification(segmentId: segId, category: category)
             currentClassification = ClassificationResult(category: category, source: .customRule, reason: "手动标记为\(category.displayName)")
         }
         refreshDashboardData()
@@ -963,7 +972,27 @@ final class AppController: ObservableObject {
         Self.saveJSON(focusProfiles, to: configDir.appendingPathComponent("profiles.json"))
     }
 
+    func setTrackingEnabled(_ enabled: Bool) {
+        guard supervisionConfig.trackingEnabled != enabled else { return }
+        supervisionConfig.trackingEnabled = enabled
+        if !enabled {
+            segmentTracker.closeActiveSegment(at: Date(), db: db)
+            lastTaskTickTime = nil
+            flushPendingTaskTime()
+            shieldController.dismiss()
+            toastController.dismiss()
+            supervisionEngine.resetDistractionStreak()
+            continuousDistractedSeconds = 0
+        }
+        saveSupervisionConfig()
+        refreshDashboardData()
+    }
+
     func saveSupervisionConfig() {
+        if !supervisionConfig.trackingEnabled {
+            segmentTracker.closeActiveSegment(at: Date(), db: db)
+            lastTaskTickTime = nil
+        }
         Self.saveJSON(supervisionConfig, to: configDir.appendingPathComponent("supervision.json"))
         if supervisionConfig.floatingGoalHUDEnabled {
             hudController.restoreAndShow(controller: self)
@@ -1050,7 +1079,7 @@ final class AppController: ObservableObject {
 
     func clearHistoryData() {
         db.clearAllData()
-        activeSegmentId = nil
+        segmentTracker.reset()
         refreshDashboardData()
     }
 

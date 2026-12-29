@@ -36,6 +36,11 @@ final class FocusGuardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        controller?.handleAppWillTerminate()
+    }
+
+    @MainActor
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {

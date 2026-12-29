@@ -42,7 +42,7 @@ final class SystemMonitor {
     func captureSnapshot(idleThresholdSeconds: Int) async -> ActivitySnapshot {
         let now = Date()
         let idleSeconds = Self.systemIdleSeconds()
-        if idleSeconds >= TimeInterval(idleThresholdSeconds) {
+        if Self.isScreenLocked() || idleSeconds >= TimeInterval(idleThresholdSeconds) {
             return ActivitySnapshot(
                 timestamp: now,
                 appName: "Idle",
@@ -61,6 +61,19 @@ final class SystemMonitor {
                 name: app?.localizedName ?? "Unknown",
                 bundleId: app?.bundleIdentifier ?? "",
                 pid: app?.processIdentifier ?? 0
+            )
+        }
+
+        if frontApp.bundleId == "com.apple.loginwindow" {
+            return ActivitySnapshot(
+                timestamp: now,
+                appName: "Idle",
+                bundleId: "",
+                windowTitle: "",
+                url: nil,
+                domain: nil,
+                isIdle: true,
+                idleSeconds: idleSeconds
             )
         }
 
@@ -172,6 +185,19 @@ final class SystemMonitor {
             return title.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return ""
+    }
+
+    private static func isScreenLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool {
+            return locked
+        }
+        if let lockedNum = dict["CGSSessionScreenIsLocked"] as? NSNumber {
+            return lockedNum.boolValue
+        }
+        return false
     }
 
     private static func systemIdleSeconds() -> TimeInterval {
